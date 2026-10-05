@@ -31,14 +31,14 @@ idf.py build
 
 在已激活、已确认版本的 IDF 会话中执行 `idf.py menuconfig`，进入 `micro-ROS Settings` 设置 Wi-Fi SSID/密码及 Agent IP/端口，在应用设置中调整 domain 和 namespace。默认 IP `192.168.1.100` 是配置示例，需替换为实际 Agent 地址。网络凭据保存在不提交的 `sdkconfig` 中。
 
-Windows 连接开发板后：
+Linux 连接开发板后：
 
-```powershell
-idf.py -p COM7 -b 460800 flash
-idf.py -p COM7 monitor
+```bash
+idf.py -p /dev/ttyUSB0 -b 460800 flash
+idf.py -p /dev/ttyUSB0 monitor
 ```
 
-Linux 使用实际设备路径，例如 `idf.py -p /dev/ttyACM0 -b 460800 flash`。监视器用 `Ctrl+]` 退出。
+监视器用 `Ctrl+]` 退出。Windows 请将 `/dev/ttyUSB0` 替换为设备管理器中的实际 COM 端口。
 
 Jazzy Agent（端口、domain 与固件一致）：
 

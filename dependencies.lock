@@ -27,6 +27,6 @@ direct_dependencies:
 - espressif/bdc_motor
 - espressif/pid_ctrl
 - idf
-manifest_hash: cbf4629ae1e4d5de3a80a70da29af6879acb1b0057f47ddb38cb321195a11a1c
+manifest_hash: 58692afd7a2b3dddbc63c808fcc3007e93819295ffb851cff61e6c89c543a335
 target: esp32s3
 version: 2.0.0

@@ -3,7 +3,7 @@
 - 原 `build/` 来自 Linux 路径 `/home/hopper/...` 和 ESP-IDF v5.1.2，已判定为不可复用的生成物。
 - 工程的 `CMakeLists.txt` 原来引用项目外的 `../../extra_components`；改为仓库内 `extra_components/`，并放入官方 micro-ROS Jazzy 组件，使构建不依赖外部绝对路径。
 - `extra_components/micro_ros_espidf_component` 使用官方 `jazzy` 分支（组件版本 24.x），其 `libmicroros.mk` 固定拉取 Jazzy 对应的 ROS 2 / micro-ROS 源码分支。
-- 目标保持为 ESP32-S3，烧录串口按当前设备枚举为 COM7。
+- 目标保持为 ESP32-S3，Linux 烧录串口按当前设备枚举为 `/dev/ttyUSB0`。
 - IDF 5.5.5 的 Python 虚拟环境需要 `catkin_pkg`、`colcon-common-extensions`、`lark`、`empy<4` 和 `gnumake` 才能生成 micro-ROS 静态库。
 
 ## 本机验证

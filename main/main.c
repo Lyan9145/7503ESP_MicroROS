@@ -9,8 +9,8 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "driver/uart.h"
 
-#include <uros_network_interfaces.h>
 #include <rcl/rcl.h>
 #include <rcl/error_handling.h>
 #include <rclc/rclc.h>
@@ -22,6 +22,7 @@
 
 #include "car_motion.h"
 #include "servo.h"
+#include "esp32_serial_transport.h"
 #include <std_msgs/msg/int32.h>
 
 #define RCCHECK(fn)                                                                      \
@@ -270,23 +271,32 @@ void micro_ros_task(void *arg)
 
     // 初始化rmw选项
     // Initialize the rmw options
+#if !defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
     rmw_init_options_t *rmw_options = rcl_init_options_get_rmw_init_options(&init_options);
-
     // 设置静态代理IP和端口
     // Setup static agent IP and port
     RCCHECK(rmw_uros_options_set_udp_address(CONFIG_MICRO_ROS_AGENT_IP, ROS_AGENT_PORT, rmw_options));
+#endif
 
     // 尝试连接代理，连接成功才进入下一步。
     // Try to connect to the agent. If the connection succeeds, go to the next step.
     int state_agent = 0;
     while (1)
     {
+#if defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
+        state_agent = rclc_support_init_with_options(&support, 0, NULL, &init_options, &allocator);
+#else
         ESP_LOGI(TAG, "Connecting agent: %s:%s", CONFIG_MICRO_ROS_AGENT_IP, ROS_AGENT_PORT);
         state_agent = rclc_support_init_with_options(&support, 0, NULL, &init_options, &allocator);
+#endif
         if (state_agent == RCL_RET_OK)
         {
+#if defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
+            break;
+#else
             ESP_LOGI(TAG, "Connected agent: %s:%s", CONFIG_MICRO_ROS_AGENT_IP, ROS_AGENT_PORT);
             break;
+#endif
         }
         vTaskDelay(pdMS_TO_TICKS(500));
     }
@@ -385,11 +395,23 @@ void micro_ros_task(void *arg)
 
 void app_main(void)
 {
+#if defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
+    static size_t uart_port = UART_NUM_0;
+    rmw_uros_set_custom_transport(
+        true,
+        (void *)&uart_port,
+        esp32_serial_open,
+        esp32_serial_close,
+        esp32_serial_write,
+        esp32_serial_read);
+#endif
     Motor_Init();
     Servo_Init();
+#if !defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
     // 初始化网络，连接WiFi信号
     // Initialize the network and connect the WiFi signal
     ESP_ERROR_CHECK(uros_network_interface_initialize());
+#endif
 
     odom_ros_init();
 

@@ -32,13 +32,13 @@ idf.py set-target esp32s3
 idf.py build
 ```
 
-连接开发板后使用 COM7 烧录：
+Linux Bash 连接开发板后使用 `/dev/ttyUSB0` 烧录：
 
-```powershell
-idf.py -p COM7 -b 460800 flash
+```bash
+idf.py -p /dev/ttyUSB0 -b 460800 flash
 ```
 
-如果串口被占用，先关闭串口监视器或其他占用 COM7 的程序。需要查看启动日志时使用 `idf.py -p COM7 monitor`，退出监视器使用 `Ctrl+]`。清理重新生成时使用 `idf.py fullclean`，不要提交 `build/`、`src/car_ws/build/`、`src/car_ws/install/` 或 `src/car_ws/log/`。
+如果串口被占用，先关闭串口监视器或其他占用 `/dev/ttyUSB0` 的程序。需要查看启动日志时使用 `idf.py -p /dev/ttyUSB0 monitor`，退出监视器使用 `Ctrl+]`。清理重新生成时使用 `idf.py fullclean`，不要提交 `build/`、`src/car_ws/build/`、`src/car_ws/install/` 或 `src/car_ws/log/`。
 
 项目使用顶层 Git 仓库和 `main` 分支，由 agent 管理源码、配置和文档。每次任务先检查 `git status`，保留用户已有改动；在相关检查通过后提交本次任务修改，并在回复中报告提交哈希和验证结果。未配置远程仓库时只做本地提交；不要自行创建远程仓库或推送。
 
