@@ -1,0 +1,22 @@
+# ESP-IDF build output
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# ROS 2/colcon generated output kept under src/car_ws
+src/car_ws/build/
+src/car_ws/install/
+src/car_ws/log/
+
+# Local tools and generated micro-ROS sources
+.tools/
+extra_components/micro_ros_espidf_component/include/
+extra_components/micro_ros_espidf_component/libmicroros.a
+extra_components/micro_ros_espidf_component/micro_ros_dev/
+extra_components/micro_ros_espidf_component/micro_ros_src/
+extra_components/micro_ros_espidf_component/esp32_toolchain.cmake
