@@ -20,9 +20,11 @@
 #include <geometry_msgs/msg/twist.h>
 #include <nav_msgs/msg/odometry.h>
 #include <sensor_msgs/msg/battery_state.h>
+#include <sensor_msgs/msg/imu.h>
 
 #include "car_motion.h"
 #include "battery.h"
+#include "imu.h"
 #include "servo.h"
 #include "esp32_serial_transport.h"
 #include <std_msgs/msg/int32.h>
@@ -61,6 +63,9 @@ nav_msgs__msg__Odometry msg_odom;
 rcl_timer_t timer_odom;
 rcl_publisher_t publisher_battery;
 sensor_msgs__msg__BatteryState msg_battery;
+rcl_publisher_t publisher_imu;
+sensor_msgs__msg__Imu msg_imu;
+static bool imu_ready = false;
 
 rcl_subscription_t twist_subscriber;
 geometry_msgs__msg__Twist twist_msg;
@@ -229,6 +234,59 @@ struct timespec get_timespec(void)
 }
 
 
+// 初始化imu_raw的ROS话题信息
+// Initializes the ROS topic information for imu_raw
+static bool imu_ros_init(void)
+{
+    if (!sensor_msgs__msg__Imu__init(&msg_imu))
+    {
+        return false;
+    }
+    const char *content_frame_id = "imu_frame";
+    char frame_id[64];
+    if (strlen(ROS_NAMESPACE) == 0)
+    {
+        snprintf(frame_id, sizeof(frame_id), "%s", content_frame_id);
+    }
+    else
+    {
+        snprintf(frame_id, sizeof(frame_id), "%s/%s", ROS_NAMESPACE, content_frame_id);
+    }
+    msg_imu.header.frame_id = micro_ros_string_utilities_set(msg_imu.header.frame_id, frame_id);
+    // 未估计姿态：orientation_covariance[0] = -1
+    // Orientation is not estimated, per sensor_msgs/Imu convention
+    msg_imu.orientation_covariance[0] = -1.0;
+    return true;
+}
+
+// 读取IMU并发布原始数据（m/s^2, rad/s）
+// Read the IMU and publish raw data (m/s^2, rad/s)
+static void imu_publish(struct timespec time_stamp)
+{
+    if (!imu_ready)
+    {
+        return;
+    }
+    imu_data_t imu;
+    esp_err_t ret = Imu_Read(&imu);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGW(TAG, "IMU read failed: %s", esp_err_to_name(ret));
+        return;
+    }
+    const double g = 9.80665;
+    const double deg_to_rad = M_PI / 180.0;
+    msg_imu.header.stamp.sec = time_stamp.tv_sec;
+    msg_imu.header.stamp.nanosec = time_stamp.tv_nsec;
+    msg_imu.linear_acceleration.x = imu.accel_g[0] * g;
+    msg_imu.linear_acceleration.y = imu.accel_g[1] * g;
+    msg_imu.linear_acceleration.z = imu.accel_g[2] * g;
+    msg_imu.angular_velocity.x = imu.gyro_dps[0] * deg_to_rad;
+    msg_imu.angular_velocity.y = imu.gyro_dps[1] * deg_to_rad;
+    msg_imu.angular_velocity.z = imu.gyro_dps[2] * deg_to_rad;
+    RCSOFTCHECK(rcl_publish(&publisher_imu, &msg_imu, NULL));
+}
+
 // 定时器回调函数
 // Timer callback function
 void timer_odom_callback(rcl_timer_t *timer, int64_t last_call_time)
@@ -254,6 +312,8 @@ void timer_odom_callback(rcl_timer_t *timer, int64_t last_call_time)
         msg_battery.header.stamp.nanosec = time_stamp.tv_nsec;
         msg_battery.voltage = Battery_Get_Voltage();
         RCSOFTCHECK(rcl_publish(&publisher_battery, &msg_battery, NULL));
+
+        imu_publish(time_stamp);
     }
 }
 
@@ -342,6 +402,18 @@ void micro_ros_task(void *arg)
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, BatteryState),
         "battery_state"));
 
+    if (!imu_ros_init())
+    {
+        printf("Failed to initialize imu message. Aborting.\n");
+        vTaskDelete(NULL);
+    }
+
+    RCCHECK(rclc_publisher_init_default(
+        &publisher_imu,
+        &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, Imu),
+        "imu_raw"));
+
     // 创建订阅者 cmd_vel
     // Create subscriber cmd_vel
     RCCHECK(rclc_subscription_init_default(
@@ -414,6 +486,8 @@ void micro_ros_task(void *arg)
     RCCHECK(rcl_publisher_fini(&publisher_odom, &node));
     RCCHECK(rcl_publisher_fini(&publisher_battery, &node));
     sensor_msgs__msg__BatteryState__fini(&msg_battery);
+    RCCHECK(rcl_publisher_fini(&publisher_imu, &node));
+    sensor_msgs__msg__Imu__fini(&msg_imu);
     RCCHECK(rcl_subscription_fini(&twist_subscriber, &node));
     RCCHECK(rcl_subscription_fini(&subscriber_s1, &node));
     RCCHECK(rcl_subscription_fini(&subscriber_s2, &node));
@@ -438,6 +512,9 @@ void app_main(void)
     Motor_Init();
     Servo_Init();
     ESP_ERROR_CHECK(Battery_Init());
+    // IMU故障不阻止底盘运行，只是不发布imu_raw
+    // An IMU fault does not stop the chassis; imu_raw is just not published
+    imu_ready = (Imu_Init() == ESP_OK);
 #if !defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
     // 初始化网络，连接WiFi信号
     // Initialize the network and connect the WiFi signal

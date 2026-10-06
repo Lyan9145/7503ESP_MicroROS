@@ -14,7 +14,7 @@
             "cmake-args": [
                 "-DRMW_UXRCE_TRANSPORT=custom",
                 "-DRMW_UXRCE_MAX_SUBSCRIPTIONS=3",
-                "-DRMW_UXRCE_MAX_PUBLISHERS=2"
+                "-DRMW_UXRCE_MAX_PUBLISHERS=3"
             ]
         }
     }

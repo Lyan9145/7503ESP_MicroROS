@@ -40,11 +40,11 @@ idf.py -p /dev/ttyUSB0 monitor
 
 监视器用 `Ctrl+]` 退出。Windows 请将 `/dev/ttyUSB0` 替换为设备管理器中的实际 COM 端口。
 
-Jazzy Agent（端口、domain 与固件一致）：
+Jazzy Agent（串口 transport，波特率 921600，与 `main/esp32_serial_transport.c` 一致；烧录前先停止 Agent 释放串口）：
 
 ```bash
-docker run --rm -it --net=host -e ROS_DOMAIN_ID=20 \
-  microros/micro-ros-agent:jazzy udp4 --port 8090 -v6
+docker run --rm -it --net=host --device=/dev/ttyUSB0 -e ROS_DOMAIN_ID=20 \
+  microros/micro-ros-agent:jazzy serial --dev /dev/ttyUSB0 -b 921600 -v4
 ```
 
 ## ROS 2 接口
@@ -56,10 +56,13 @@ docker run --rm -it --net=host -e ROS_DOMAIN_ID=20 \
 | 订阅 | `servo_s2` | `std_msgs/msg/Int32` |
 | 发布 | `odom_raw` | `nav_msgs/msg/Odometry`，20 Hz |
 | 发布 | `battery_state` | `sensor_msgs/msg/BatteryState`，20 Hz；`voltage` 为电池端电压（V） |
+| 发布 | `imu_raw` | `sensor_msgs/msg/Imu`，20 Hz；`linear_acceleration`（m/s²）、`angular_velocity`（rad/s），不估计姿态（`orientation_covariance[0] = -1`） |
 
 电池采样使用 Yahboom [MicroROS-Board 电池电压教程](https://github.com/YahboomTechnology/MicroROS-Board/blob/main/02.%20ESP32%20basic%20course/05.%20Battery%20voltage%20detection.pdf) 的硬件参数：GPIO3（ADC1 channel 2）、12 dB 衰减，电池端电压按校准后的 ADC 引脚电压乘以 4.03 换算。
 
-`app-colcon.meta` 为 3 个订阅者分配资源；`sdkconfig.defaults` 固定 1000 Hz FreeRTOS tick（现有电机控制周期依赖此设置）、240 MHz CPU 和 4 MB flash。
+IMU 为板载 ICM-42670-P，I²C SDA=GPIO40、SCL=GPIO39、400 kHz，启动时探测 0x68/0x69 并校验 `WHO_AM_I=0x67`（本板实测地址见启动日志），配置为 ±4 g、±2000 dps、400 Hz 低噪声模式，由 20 Hz 定时器轮询读取。IMU 初始化失败时底盘照常运行，只是不发布 `imu_raw`。
+
+`app-colcon.meta` 为 3 个订阅者、3 个发布者分配资源；`sdkconfig.defaults` 固定 1000 Hz FreeRTOS tick（现有电机控制周期依赖此设置）、240 MHz CPU 和 4 MB flash。
 
 主机键盘遥控包使用 ROS 2 Jazzy：
 

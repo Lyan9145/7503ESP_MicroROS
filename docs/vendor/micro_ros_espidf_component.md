@@ -11,6 +11,6 @@
 
 应用资源覆盖放在根目录的 `app-colcon.meta`：`cmd_vel`、`servo_s1`、`servo_s2` 共 3 个订阅者。其余构建参数沿用上游 Jazzy `colcon.meta`。
 
-当前应用使用 UART0 串口 transport。根目录 `app-colcon.meta` 覆盖上游的 UDP 默认值，启用 custom stream framing 并关闭 discovery、UDP、TCP；UART transport 实现在 `main/esp32_serial_transport.c`，与 `/dev/ttyUSB0` 的 CP2102 连接使用 115200 8N1。
+当前应用使用 UART0 串口 transport。根目录 `app-colcon.meta` 覆盖上游的 UDP 默认值，启用 custom stream framing 并关闭 discovery、UDP、TCP；UART transport 实现在 `main/esp32_serial_transport.c`，与 `/dev/ttyUSB0` 的 CP2102 连接使用 921600 8N1（115200 无法承载 odom、电池和 IMU 三个 20 Hz 话题，实测各约 6 Hz）。Agent 需使用 `micro_ros_agent serial --dev /dev/ttyUSB0 -b 921600`。
 
 `libmicroros.mk` 根据 Jazzy 分支生成 host 工具和 ESP32-S3 静态库；首次构建需要联网拉取依赖。依赖分支会移动，已验证构建的实际源码提交见 `micro_ros_sources.lock`。

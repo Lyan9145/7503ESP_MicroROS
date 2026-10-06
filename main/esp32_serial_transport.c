@@ -3,7 +3,7 @@
 #include "driver/uart.h"
 
 #define UART_PORT UART_NUM_0
-#define UART_BAUDRATE 115200
+#define UART_BAUDRATE 921600
 #define UART_BUFFER_SIZE 512
 
 bool esp32_serial_open(struct uxrCustomTransport *transport)
