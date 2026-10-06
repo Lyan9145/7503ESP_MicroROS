@@ -19,8 +19,10 @@
 #include <micro_ros_utilities/string_utilities.h>
 #include <geometry_msgs/msg/twist.h>
 #include <nav_msgs/msg/odometry.h>
+#include <sensor_msgs/msg/battery_state.h>
 
 #include "car_motion.h"
+#include "battery.h"
 #include "servo.h"
 #include "esp32_serial_transport.h"
 #include <std_msgs/msg/int32.h>
@@ -57,6 +59,8 @@ static const char *TAG = "MAIN";
 rcl_publisher_t publisher_odom;
 nav_msgs__msg__Odometry msg_odom;
 rcl_timer_t timer_odom;
+rcl_publisher_t publisher_battery;
+sensor_msgs__msg__BatteryState msg_battery;
 
 rcl_subscription_t twist_subscriber;
 geometry_msgs__msg__Twist twist_msg;
@@ -245,6 +249,11 @@ void timer_odom_callback(rcl_timer_t *timer, int64_t last_call_time)
         msg_odom.header.stamp.sec = time_stamp.tv_sec;
         msg_odom.header.stamp.nanosec = time_stamp.tv_nsec;
         RCSOFTCHECK(rcl_publish(&publisher_odom, &msg_odom, NULL));
+
+        msg_battery.header.stamp.sec = time_stamp.tv_sec;
+        msg_battery.header.stamp.nanosec = time_stamp.tv_nsec;
+        msg_battery.voltage = Battery_Get_Voltage();
+        RCSOFTCHECK(rcl_publish(&publisher_battery, &msg_battery, NULL));
     }
 }
 
@@ -313,6 +322,25 @@ void micro_ros_task(void *arg)
         &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(nav_msgs, msg, Odometry),
         "odom_raw"));
+
+    if (!sensor_msgs__msg__BatteryState__init(&msg_battery))
+    {
+        printf("Failed to initialize battery state message. Aborting.\n");
+        vTaskDelete(NULL);
+    }
+    msg_battery.temperature = NAN;
+    msg_battery.current = NAN;
+    msg_battery.charge = NAN;
+    msg_battery.capacity = NAN;
+    msg_battery.design_capacity = NAN;
+    msg_battery.percentage = NAN;
+    msg_battery.present = true;
+
+    RCCHECK(rclc_publisher_init_default(
+        &publisher_battery,
+        &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, BatteryState),
+        "battery_state"));
 
     // 创建订阅者 cmd_vel
     // Create subscriber cmd_vel
@@ -384,6 +412,8 @@ void micro_ros_task(void *arg)
     // 释放资源
     // free resources
     RCCHECK(rcl_publisher_fini(&publisher_odom, &node));
+    RCCHECK(rcl_publisher_fini(&publisher_battery, &node));
+    sensor_msgs__msg__BatteryState__fini(&msg_battery);
     RCCHECK(rcl_subscription_fini(&twist_subscriber, &node));
     RCCHECK(rcl_subscription_fini(&subscriber_s1, &node));
     RCCHECK(rcl_subscription_fini(&subscriber_s2, &node));
@@ -407,6 +437,7 @@ void app_main(void)
 #endif
     Motor_Init();
     Servo_Init();
+    ESP_ERROR_CHECK(Battery_Init());
 #if !defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
     // 初始化网络，连接WiFi信号
     // Initialize the network and connect the WiFi signal

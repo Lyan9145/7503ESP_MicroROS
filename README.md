@@ -55,6 +55,9 @@ docker run --rm -it --net=host -e ROS_DOMAIN_ID=20 \
 | 订阅 | `servo_s1` | `std_msgs/msg/Int32` |
 | 订阅 | `servo_s2` | `std_msgs/msg/Int32` |
 | 发布 | `odom_raw` | `nav_msgs/msg/Odometry`，20 Hz |
+| 发布 | `battery_state` | `sensor_msgs/msg/BatteryState`，20 Hz；`voltage` 为电池端电压（V） |
+
+电池采样使用 Yahboom [MicroROS-Board 电池电压教程](https://github.com/YahboomTechnology/MicroROS-Board/blob/main/02.%20ESP32%20basic%20course/05.%20Battery%20voltage%20detection.pdf) 的硬件参数：GPIO3（ADC1 channel 2）、12 dB 衰减，电池端电压按校准后的 ADC 引脚电压乘以 4.03 换算。
 
 `app-colcon.meta` 为 3 个订阅者分配资源；`sdkconfig.defaults` 固定 1000 Hz FreeRTOS tick（现有电机控制周期依赖此设置）、240 MHz CPU 和 4 MB flash。
 
