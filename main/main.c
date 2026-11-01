@@ -28,6 +28,7 @@
 #include "servo.h"
 #include "esp32_serial_transport.h"
 #include <std_msgs/msg/int32.h>
+#include "motion_ctrl.h"
 
 #define RCCHECK(fn)                                                                      \
     {                                                                                    \
@@ -90,20 +91,30 @@ car_motion_t car_motion;
 // Subscriber servo s1 callback function
 void servo_s1_callback(const void * msgin)
 {
+    /*
 	const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
     int8_t angle = (msg->data) & 0xFF;
 	printf("Servo S1: %d\n",  angle);
     Servo_Set_Angle(SERVO_ID_S1, angle);
+    */
+    const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
+    // 收到90度自动刹停底盘、升起货架并切入阶段5(去终点区)；收到50度放下货架
+    Robot_Cruise_On_Servo_S1_Msg(msg->data);
 }
 
 // 订阅者舵机S2回调函数
 // Subscriber servo s2 callback function
 void servo_s2_callback(const void * msgin)
 {
+    /*
 	const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
     int8_t angle = (msg->data) & 0xFF;
 	printf("Servo S2: %d\n",  angle);
     Servo_Set_Angle(SERVO_ID_S2, angle);
+    */
+    const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
+    // 控制S2舵机角度，或接收101~106直接切换作业阶段
+    Robot_Cruise_On_Servo_S2_Msg(msg->data);
 }
 
 // 初始化odom的ROS话题信息
@@ -296,21 +307,26 @@ void timer_odom_callback(rcl_timer_t *timer, int64_t last_call_time)
     {
         struct timespec time_stamp = get_timespec();
         unsigned long now = get_millisecond();
-        float vel_dt = (now - prev_odom_update) / 1000.0;
+        float vel_dt = (now - prev_odom_update) / 1000.0f;
         prev_odom_update = now;
-        Motion_Get_Speed(&car_motion);
+
+        // 【核心调用】执行20Hz周期性状态机、二维码摆头扫描、速度平滑与传感器读取
+        Robot_Cruise_Periodic_Update(vel_dt);
+        const robot_cruise_ctrl_t *ctx = Robot_Cruise_Get_Context();
+
+        // 使用经65mm麦轮周长校准后的真实速度更新并发布里程计
         odom_update(
             vel_dt,
-            car_motion.Vx,
-            car_motion.Vy,
-            car_motion.Wz);
+            ctx->measured_vel.Vx,
+            ctx->measured_vel.Vy,
+            ctx->measured_vel.Wz);
         msg_odom.header.stamp.sec = time_stamp.tv_sec;
         msg_odom.header.stamp.nanosec = time_stamp.tv_nsec;
         RCSOFTCHECK(rcl_publish(&publisher_odom, &msg_odom, NULL));
 
         msg_battery.header.stamp.sec = time_stamp.tv_sec;
         msg_battery.header.stamp.nanosec = time_stamp.tv_nsec;
-        msg_battery.voltage = Battery_Get_Voltage();
+        msg_battery.voltage = ctx->battery_voltage_v;
         RCSOFTCHECK(rcl_publish(&publisher_battery, &msg_battery, NULL));
 
         imu_publish(time_stamp);
@@ -319,8 +335,15 @@ void timer_odom_callback(rcl_timer_t *timer, int64_t last_call_time)
 
 void twist_Callback(const void *msgin)
 {
+    /*
     ESP_LOGI(TAG, "cmd_vel:%.2f, %.2f, %.2f", twist_msg.linear.x, twist_msg.linear.y, twist_msg.angular.z);
     Motion_Ctrl(twist_msg.linear.x, twist_msg.linear.y, twist_msg.angular.z);
+    */
+    const geometry_msgs__msg__Twist *msg = (const geometry_msgs__msg__Twist *)msgin;
+    ESP_LOGI(TAG, "cmd_vel: vx=%.2f, vy=%.2f, wz=%.2f, mode=%.0f",
+             msg->linear.x, msg->linear.y, msg->angular.z, msg->linear.z);
+    // 调用五阶段控制入口：执行PID定速巡航、到货架点停车、或配合摄像头调整角度找二维码
+    Robot_Cruise_On_Twist_Msg(msg);
 }
 
 // micro_ros处理任务 
@@ -509,12 +532,19 @@ void app_main(void)
         esp32_serial_write,
         esp32_serial_read);
 #endif
+    /*
     Motor_Init();
     Servo_Init();
     ESP_ERROR_CHECK(Battery_Init());
     // IMU故障不阻止底盘运行，只是不发布imu_raw
     // An IMU fault does not stop the chassis; imu_raw is just not published
     imu_ready = (Imu_Init() == ESP_OK);
+    */
+
+    // 一键初始化电机、编码器、PID、MG996舵机、电池ADC与IMU，并进入阶段1待命
+    ESP_ERROR_CHECK(Robot_Cruise_Ctrl_Init());
+    imu_ready = Robot_Cruise_Get_Context()->imu_ready;
+
 #if !defined(CONFIG_MICRO_ROS_ESP_UART_TRANSPORT)
     // 初始化网络，连接WiFi信号
     // Initialize the network and connect the WiFi signal
