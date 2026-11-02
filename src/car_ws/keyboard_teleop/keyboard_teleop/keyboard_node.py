@@ -17,8 +17,8 @@ KEY_BINDINGS = {
     'q': (0.0, 0.0, 1.0),    # 左转（角速度z+）
     'x': (0.0, 0.0, 0.0),    # 停止
     # 舵机控制（新增功能）
-    'z': ('servo', 135),     # 设置舵机S1为135度
-    'c': ('servo', 0)        # 设置舵机S1为0度
+    'z': ('servo', 90),      # 设置舵机S1为90度
+    'c': ('servo', 50)       # 设置舵机S1为50度
 }
 
 class KeyboardTeleopNode(Node):
@@ -35,8 +35,8 @@ class KeyboardTeleopNode(Node):
         W：前进   S：后退   A：左移   D：右移
         Q：左转   E：右转   X：停止
         舵机控制：
-        Z：舵机S1角度设为135度
-        C：舵机S1角度设为0度
+        Z：舵机S1角度设为90度
+        C：舵机S1角度设为60度
         Ctrl+C：退出
         """)
 

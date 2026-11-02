@@ -16,16 +16,17 @@ extern "C"
 
 #define SERVO_MIN_PULSEWIDTH_US        500     // Minimum pulse width in microsecond
 #define SERVO_MAX_PULSEWIDTH_US        2500    // Maximum pulse width in microsecond
-#define SERVO_S1_MIN_HD_ANGLE          0       // S1 output-shaft minimum angle
-#define SERVO_S1_MAX_HD_ANGLE          135     // S1 output-shaft maximum angle
-#define SERVO_S2_MIN_HD_ANGLE          -90     // S2 minimum angle
-#define SERVO_S2_MAX_HD_ANGLE          100     // S2 maximum angle
+#define SERVO_MIN_HD_ANGLE             -90     // Minimum Angle of Servo
+#define SERVO_MAX_HD_ANGLE             100      // Maximum Angle of Servo
 
 
-// S1 uses the output-shaft coordinate: 0° fully lowered, 135° fully raised.
-#define SERVO_S1_DEF_ANGLE (0)
-#define SERVO_S1_MIN_ANGLE (0)
-#define SERVO_S1_MAX_ANGLE (135)
+// 配置舵机的最大值和最小值，舵机自身限制范围为[-90, 90]，请在此范围内调整各舵机的控制范围。
+// Configure the maximum and minimum values of the steering gear.
+// The limiting range of the steering gear itself is [-90, 90].
+// Please adjust the control range of each steering gear within this range.
+#define SERVO_S1_DEF_ANGLE (60)   // S1默认角度
+#define SERVO_S1_MIN_ANGLE (-90) // 限制S1最小角度
+#define SERVO_S1_MAX_ANGLE (100)  // 限制S1最大角度
 
 #define SERVO_S2_DEF_ANGLE (60) // S2默认角度
 #define SERVO_S2_MIN_ANGLE (-90) // 限制S2最小角度
@@ -40,7 +41,7 @@ typedef enum _servo_id
 } servo_id_t;
 
 void Servo_Init(void);
-void Servo_Set_Angle(servo_id_t servo, int16_t angle);
+void Servo_Set_Angle(servo_id_t servo, int8_t angle);
 
 #ifdef __cplusplus
 }

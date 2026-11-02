@@ -18,11 +18,11 @@ mcpwm_cmpr_handle_t comparator_S2 = NULL;
 
 // 舵机S1角度转成脉冲信号, 控制舵机角度，限制并矫正角度输入最大值与最小值。
 // The servo S1 angle turns into a pulse signal, Control the servo Angle, limit and correct the Angle input maximum and minimum values.
-static uint32_t Servo_S1_Angle_To_Compare(int16_t angle)
+static uint32_t Servo_S1_Angle_To_Compare(int8_t angle)
 {
     if (angle > SERVO_S1_MAX_ANGLE) angle = SERVO_S1_MAX_ANGLE;
     if (angle < SERVO_S1_MIN_ANGLE) angle = SERVO_S1_MIN_ANGLE;
-    int cmp = ((int)angle - SERVO_S1_MIN_HD_ANGLE) * (SERVO_MAX_PULSEWIDTH_US - SERVO_MIN_PULSEWIDTH_US) / (SERVO_S1_MAX_HD_ANGLE - SERVO_S1_MIN_HD_ANGLE) + SERVO_MIN_PULSEWIDTH_US;
+    int cmp = ((int)angle - SERVO_MIN_HD_ANGLE) * (SERVO_MAX_PULSEWIDTH_US - SERVO_MIN_PULSEWIDTH_US) / (SERVO_MAX_HD_ANGLE - SERVO_MIN_HD_ANGLE) + SERVO_MIN_PULSEWIDTH_US;
     printf("S1 angle: %d, cmp: %d\n", angle, cmp);
     return (uint32_t)cmp;
 }
@@ -33,7 +33,7 @@ static uint32_t Servo_S2_Angle_To_Compare(int8_t angle)
 {
     if (angle > SERVO_S2_MAX_ANGLE) angle = SERVO_S2_MAX_ANGLE;
     if (angle < SERVO_S2_MIN_ANGLE) angle = SERVO_S2_MIN_ANGLE;
-    int cmp = ((int)angle - SERVO_S2_MIN_HD_ANGLE) * (SERVO_MAX_PULSEWIDTH_US - SERVO_MIN_PULSEWIDTH_US) / (SERVO_S2_MAX_HD_ANGLE - SERVO_S2_MIN_HD_ANGLE) + SERVO_MIN_PULSEWIDTH_US;
+    int cmp = ((int)angle - SERVO_MIN_HD_ANGLE) * (SERVO_MAX_PULSEWIDTH_US - SERVO_MIN_PULSEWIDTH_US) / (SERVO_MAX_HD_ANGLE - SERVO_MIN_HD_ANGLE) + SERVO_MIN_PULSEWIDTH_US;
     return (uint32_t)cmp;
 }
 
@@ -127,12 +127,12 @@ static void Servo_S2_Init(void)
 
 // 控制舵机转动的角度, 根据设置的最大值和最小值范围控制angle的值。
 // Control the rotation angle of the servo. The value of angle is controlled according to the range of maximum and minimum values set.
-void Servo_Set_Angle(servo_id_t servo_id, int16_t angle)
+void Servo_Set_Angle(servo_id_t servo_id, int8_t angle)
 {
-    int16_t angle_servo = 0;
+    int8_t angle_servo = 0;
     if (servo_id == SERVO_ID_S1)
     {
-        angle_servo = angle;
+        angle_servo = -angle;
         ESP_ERROR_CHECK(mcpwm_comparator_set_compare_value(comparator_S1, Servo_S1_Angle_To_Compare(angle_servo)));
         return;
     }
@@ -151,3 +151,4 @@ void Servo_Init(void)
     Servo_S1_Init();
     Servo_S2_Init();
 }
+
