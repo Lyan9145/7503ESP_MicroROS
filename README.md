@@ -49,6 +49,8 @@ docker run --rm -it --net=host --device=/dev/ttyUSB0 -e ROS_DOMAIN_ID=20 \
 
 ## ROS 2 接口
 
+导航组使用说明（英文）：[ROS 2 接口文档](docs/ros_interface.md)，自定义消息字段见 [car_interfaces](src/car_ws/car_interfaces/README.md)。
+
 | 方向 | 话题 | 消息 |
 | --- | --- | --- |
 | 订阅 | `cmd_vel` | `geometry_msgs/msg/Twist`；由估计器任务叠加航向修正后以 100 Hz 下发电机 |
