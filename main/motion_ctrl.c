@@ -700,11 +700,11 @@ void Robot_Cruise_On_Twist_Msg(const geometry_msgs__msg__Twist *msg)
 
 void Robot_Cruise_On_Servo_S1_Msg(int32_t angle_deg)
 {
-    int8_t angle = (int8_t)clamp_f((float)angle_deg, (float)SERVO_S1_MIN_ANGLE, (float)SERVO_S1_MAX_ANGLE);
+    int16_t angle = (int16_t)clamp_f((float)angle_deg, (float)SERVO_S1_MIN_ANGLE, (float)SERVO_S1_MAX_ANGLE);
     g_ctx.servo_s1_deg = angle;
     g_last_cmd_ms      = get_time_ms();
 
-    if (angle >= 70) {
+    if (angle >= LIFTER_ANGLE_UP_DEG) {
         g_ctx.nav_cmd_vx = 0.0f;
         g_ctx.nav_cmd_vy = 0.0f;
         g_ctx.nav_cmd_wz = 0.0f;
@@ -784,7 +784,7 @@ void Robot_Cruise_On_Servo_S2_Msg(int32_t cmd_val)
         return;
     }
 
-    int8_t angle = (int8_t)clamp_f((float)cmd_val, (float)SERVO_S2_MIN_ANGLE, (float)SERVO_S2_MAX_ANGLE);
+    int16_t angle = (int16_t)clamp_f((float)cmd_val, (float)SERVO_S2_MIN_ANGLE, (float)SERVO_S2_MAX_ANGLE);
     g_ctx.servo_s2_deg = angle;
     Servo_Set_Angle(SERVO_ID_S2, angle);
 }

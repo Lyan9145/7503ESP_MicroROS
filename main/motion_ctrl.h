@@ -60,8 +60,8 @@ extern "C" {
 
 // MG996 顶升机构舵机参数 (接 S1 接口 GPIO8)
 #define LIFTER_SERVO_ID                  (SERVO_ID_S1)
-#define LIFTER_ANGLE_DOWN_DEG            (50)        // 平台降下角度 (钻入货架底部 / 终点卸载)
-#define LIFTER_ANGLE_UP_DEG              (90)        // 平台升起角度 (搬起货架离地)
+#define LIFTER_ANGLE_DOWN_DEG            (0)         // 平台完全放下角度
+#define LIFTER_ANGLE_UP_DEG              (135)       // 平台完全升起角度
 
 // 通信看门狗超时时间 (ms)
 #define CMD_WATCHDOG_TIMEOUT_MS          (600)
@@ -190,8 +190,8 @@ typedef struct {
     imu_data_t         imu;
     bool               imu_ready;
     float              battery_voltage_v;
-    int8_t             servo_s1_deg;
-    int8_t             servo_s2_deg;
+    int16_t            servo_s1_deg;
+    int16_t            servo_s2_deg;
     bool               cargo_lifted;
 } robot_cruise_ctrl_t;
 

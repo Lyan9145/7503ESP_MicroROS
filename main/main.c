@@ -98,7 +98,7 @@ void servo_s1_callback(const void * msgin)
     Servo_Set_Angle(SERVO_ID_S1, angle);
     */
     const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
-    // 收到90度自动刹停底盘、升起货架并切入阶段5(去终点区)；收到50度放下货架
+    // 收到135度自动刹停底盘、升起货架并切入阶段5(去终点区)；收到0度放下货架
     Robot_Cruise_On_Servo_S1_Msg(msg->data);
 }
 
