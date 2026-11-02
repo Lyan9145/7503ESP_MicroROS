@@ -42,4 +42,4 @@ idf.py -p /dev/ttyUSB0 -b 460800 flash
 
 项目使用顶层 Git 仓库和 `main` 分支，由 agent 管理源码、配置和文档。每次任务先检查 `git status`，保留用户已有改动；在相关检查通过后提交本次任务修改，并在回复中报告提交哈希和验证结果。未配置远程仓库时只做本地提交；不要自行创建远程仓库或推送。
 
-提交 `sdkconfig.defaults`、`app-colcon.meta`、`dependencies.lock` 和供应商组件源码；不要提交含 Wi-Fi 密码的本地 `sdkconfig`、`.tools/`、`managed_components/` 或 micro-ROS 的生成文件/工作区。不要把组件目录的嵌套 Git 元数据重新加入项目。3 个订阅者的资源数量在项目级 `app-colcon.meta` 中配置，避免修改上游组件默认值。更新上游组件时记录分支、提交哈希和本地补丁。
+提交 `sdkconfig.defaults`、`app-colcon.meta`、`dependencies.lock` 和供应商组件源码；不要提交含 Wi-Fi 密码的本地 `sdkconfig`、`.tools/`、`managed_components/` 或 micro-ROS 的生成文件/工作区。不要把组件目录的嵌套 Git 元数据重新加入项目。订阅者/发布者的资源数量（当前 5/4）在项目级 `app-colcon.meta` 中配置，避免修改上游组件默认值。更新上游组件时记录分支、提交哈希和本地补丁。

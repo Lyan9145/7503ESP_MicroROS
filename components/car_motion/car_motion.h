@@ -44,6 +44,7 @@ void Motion_Stop(uint8_t brake);
 void Motion_Ctrl(float V_x, float V_y, float V_z);
 void Motion_Ctrl_State(uint8_t state, float speed);
 void Motion_Get_Speed(car_motion_t* car);
+void Motion_Wheels_To_Body(const float wheel[4], car_motion_t* car);
 
 
 void Motion_Init(void);

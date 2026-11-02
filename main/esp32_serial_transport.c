@@ -5,6 +5,9 @@
 #define UART_PORT UART_NUM_0
 #define UART_BAUDRATE 921600
 #define UART_BUFFER_SIZE 512
+// TX环形缓冲区，100 Hz发布时写串口不阻塞micro-ROS任务
+// TX ring buffer so 100 Hz publishing does not block the micro-ROS task on the UART
+#define UART_TX_BUFFER_SIZE 4096
 
 bool esp32_serial_open(struct uxrCustomTransport *transport)
 {
@@ -27,7 +30,7 @@ bool esp32_serial_open(struct uxrCustomTransport *transport)
                      CONFIG_MICROROS_UART_CTS) != ESP_OK) {
         return false;
     }
-    return uart_driver_install(UART_PORT, UART_BUFFER_SIZE * 2, 0, 0, NULL, 0) == ESP_OK;
+    return uart_driver_install(UART_PORT, UART_BUFFER_SIZE * 2, UART_TX_BUFFER_SIZE, 0, NULL, 0) == ESP_OK;
 }
 
 bool esp32_serial_close(struct uxrCustomTransport *transport)

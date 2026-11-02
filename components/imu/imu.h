@@ -21,7 +21,8 @@ typedef struct {
  *
  * The Yahboom MicroROS board connects the IMU to I2C SDA GPIO40 and
  * SCL GPIO39. Both 7-bit addresses 0x68 and 0x69 are probed. The sensor is
- * configured for +-4 g, +-2000 dps, 400 Hz ODR and low-noise mode.
+ * configured for +-4 g, +-500 dps, 400 Hz ODR, 34 Hz UI low-pass filter and
+ * low-noise mode.
  */
 esp_err_t Imu_Init(void);
 

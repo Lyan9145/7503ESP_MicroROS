@@ -17,18 +17,24 @@
 #define REG_PWR_MGMT0 0x1F
 #define REG_GYRO_CONFIG0 0x20
 #define REG_ACCEL_CONFIG0 0x21
+#define REG_GYRO_CONFIG1 0x23
+#define REG_ACCEL_CONFIG1 0x24
 #define REG_WHO_AM_I 0x75
 
 #define ICM42670P_WHO_AM_I 0x67
 #define SOFT_RESET_DEVICE_CONFIG 0x10
 // FS_SEL in bits [6:5], ODR in bits [3:0]; ODR 0b0111 = 400 Hz
-#define GYRO_CONFIG0_2000DPS_400HZ ((0 << 5) | 0x07)
+// +-500 dps covers the chassis spin rate with 4x the resolution of +-2000 dps.
+#define GYRO_CONFIG0_500DPS_400HZ ((2 << 5) | 0x07)
 #define ACCEL_CONFIG0_4G_400HZ ((2 << 5) | 0x07)
 // GYRO_MODE bits [3:2] and ACCEL_MODE bits [1:0] = low-noise
 #define PWR_MGMT0_ACCEL_GYRO_LN 0x0F
+// UI_FILT_BW in bits [2:0]; 0b101 = 34 Hz, below the 50 Hz Nyquist of 100 Hz polling.
+#define UI_FILT_BW_MASK 0x07
+#define UI_FILT_BW_34HZ 0x05
 
 #define ACCEL_LSB_PER_G 8192.0f
-#define GYRO_LSB_PER_DPS 16.4f
+#define GYRO_LSB_PER_DPS 65.5f
 
 static const char *TAG = "IMU";
 static i2c_master_bus_handle_t imu_bus;
@@ -43,6 +49,16 @@ static esp_err_t imu_write_reg(uint8_t reg, uint8_t value)
 {
     const uint8_t tx[2] = {reg, value};
     return i2c_master_transmit(imu_dev, tx, sizeof(tx), IMU_I2C_TIMEOUT_MS);
+}
+
+static esp_err_t imu_update_reg(uint8_t reg, uint8_t mask, uint8_t value)
+{
+    uint8_t cur = 0;
+    esp_err_t ret = imu_read_regs(reg, &cur, 1);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    return imu_write_reg(reg, (cur & ~mask) | (value & mask));
 }
 
 static esp_err_t imu_attach(uint16_t address)
@@ -112,9 +128,15 @@ esp_err_t Imu_Init(void)
     }
     vTaskDelay(pdMS_TO_TICKS(10));
 
-    ret = imu_write_reg(REG_GYRO_CONFIG0, GYRO_CONFIG0_2000DPS_400HZ);
+    ret = imu_write_reg(REG_GYRO_CONFIG0, GYRO_CONFIG0_500DPS_400HZ);
     if (ret == ESP_OK) {
         ret = imu_write_reg(REG_ACCEL_CONFIG0, ACCEL_CONFIG0_4G_400HZ);
+    }
+    if (ret == ESP_OK) {
+        ret = imu_update_reg(REG_GYRO_CONFIG1, UI_FILT_BW_MASK, UI_FILT_BW_34HZ);
+    }
+    if (ret == ESP_OK) {
+        ret = imu_update_reg(REG_ACCEL_CONFIG1, UI_FILT_BW_MASK, UI_FILT_BW_34HZ);
     }
     if (ret == ESP_OK) {
         ret = imu_write_reg(REG_PWR_MGMT0, PWR_MGMT0_ACCEL_GYRO_LN);
