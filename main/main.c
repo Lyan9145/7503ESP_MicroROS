@@ -20,6 +20,7 @@
 #include <rosidl_runtime_c/string_functions.h>
 #include <car_interfaces/msg/ekf_state.h>
 #include <car_interfaces/msg/wheel_odom.h>
+#include <car_interfaces/msg/motor_state.h>
 #include <geometry_msgs/msg/pose_with_covariance_stamped.h>
 #include <geometry_msgs/msg/twist.h>
 #include <sensor_msgs/msg/battery_state.h>
@@ -31,6 +32,9 @@
 #include "battery.h"
 #include "estimator.h"
 #include "imu.h"
+#include "motor.h"
+#include "params.h"
+#include "param_server.h"
 #include "servo.h"
 #include "esp32_serial_transport.h"
 
@@ -88,6 +92,9 @@ rcl_publisher_t publisher_battery;
 sensor_msgs__msg__BatteryState msg_battery;
 rcl_publisher_t publisher_imu;
 sensor_msgs__msg__Imu msg_imu;
+rcl_publisher_t publisher_motor;
+car_interfaces__msg__MotorState msg_motor;
+static bool params_from_nvs = false;
 static bool imu_ready = false;
 
 rcl_subscription_t twist_subscriber;
@@ -151,7 +158,8 @@ static bool msgs_ros_init(void)
     if (!sensor_msgs__msg__Imu__init(&msg_imu) ||
         !car_interfaces__msg__WheelOdom__init(&msg_wheel_odom) ||
         !car_interfaces__msg__EkfState__init(&msg_ekf) ||
-        !sensor_msgs__msg__BatteryState__init(&msg_battery))
+        !sensor_msgs__msg__BatteryState__init(&msg_battery) ||
+        !car_interfaces__msg__MotorState__init(&msg_motor))
     {
         return false;
     }
@@ -165,6 +173,9 @@ static bool msgs_ros_init(void)
     make_frame_id(frame_id, sizeof(frame_id), "odom_frame");
     msg_wheel_odom.header.frame_id = micro_ros_string_utilities_set(msg_wheel_odom.header.frame_id, frame_id);
     msg_ekf.header.frame_id = micro_ros_string_utilities_set(msg_ekf.header.frame_id, frame_id);
+
+    make_frame_id(frame_id, sizeof(frame_id), "base_footprint");
+    msg_motor.header.frame_id = micro_ros_string_utilities_set(msg_motor.header.frame_id, frame_id);
 
     msg_battery.temperature = NAN;
     msg_battery.current = NAN;
@@ -252,6 +263,34 @@ static void sample_publish(const estimator_sample_t *s)
     RCSOFTCHECK(rcl_publish(&publisher_ekf, &msg_ekf, NULL));
 }
 
+// 按 debug.motor_hz 降频发布速度环状态
+// Publish the speed loop state, decimated to debug.motor_hz
+static void motor_state_publish(void)
+{
+    static int count = 0;
+    const int hz = g_params.debug_motor_hz;
+    if (hz <= 0) {
+        count = 0;
+        return;
+    }
+    int every = (1000 / PUBLISH_PERIOD_MS) / hz;
+    if (every < 1) every = 1;
+    if (++count < every) {
+        return;
+    }
+    count = 0;
+    motor_state_t st;
+    Motor_Get_State(&st);
+    set_stamp(&msg_motor.header.stamp, esp_timer_get_time());
+    memcpy(msg_motor.target, st.target, sizeof(msg_motor.target));
+    memcpy(msg_motor.speed, st.speed, sizeof(msg_motor.speed));
+    memcpy(msg_motor.output, st.output, sizeof(msg_motor.output));
+    memcpy(msg_motor.feedforward, st.feedforward, sizeof(msg_motor.feedforward));
+    msg_motor.battery_voltage = st.battery_voltage;
+    msg_motor.speed_scale = st.speed_scale;
+    RCSOFTCHECK(rcl_publish(&publisher_motor, &msg_motor, NULL));
+}
+
 // 100 Hz定时器：取出估计器队列中的样本并发布
 // 100 Hz timer: drain the estimator queue and publish
 void timer_publish_callback(rcl_timer_t *timer, int64_t last_call_time)
@@ -266,6 +305,7 @@ void timer_publish_callback(rcl_timer_t *timer, int64_t last_call_time)
     {
         sample_publish(&sample);
     }
+    motor_state_publish();
 }
 
 // 1 Hz定时器：发布电池电压，并定期与Agent同步时间
@@ -279,7 +319,7 @@ void timer_battery_callback(rcl_timer_t *timer, int64_t last_call_time)
         return;
     }
     set_stamp(&msg_battery.header.stamp, esp_timer_get_time());
-    msg_battery.voltage = Battery_Get_Voltage();
+    msg_battery.voltage = Battery_Get_Filtered_Voltage();
     RCSOFTCHECK(rcl_publish(&publisher_battery, &msg_battery, NULL));
     if (++count >= TIME_SYNC_EVERY)
     {
@@ -402,6 +442,11 @@ void micro_ros_task(void *arg)
         &node,
         ROSIDL_GET_MSG_TYPE_SUPPORT(sensor_msgs, msg, BatteryState),
         "battery_state"));
+    RCCHECK(rclc_publisher_init_best_effort(
+        &publisher_motor,
+        &node,
+        ROSIDL_GET_MSG_TYPE_SUPPORT(car_interfaces, msg, MotorState),
+        "motor_state"));
 
     // 创建订阅者 cmd_vel
     // Create subscriber cmd_vel
@@ -462,10 +507,11 @@ void micro_ros_task(void *arg)
         timer_battery_callback,
         true));
 
-    // 创建执行者，handle数量要大于或等于添加到执行者的定时器和订阅者数量（2 + 5）。
-    // Create the executor; handle_num must cover all timers and subscriptions added (2 + 5).
+    // 创建执行者，handle数量要大于或等于定时器、订阅者和参数服务的数量（2 + 5 + 6）。
+    // Create the executor; handle_num must cover the timers, subscriptions and the
+    // parameter server services (2 + 5 + 6).
     rclc_executor_t executor;
-    int handle_num = 10;
+    int handle_num = 2 + 5 + PARAM_SERVER_HANDLES;
     RCCHECK(rclc_executor_init(&executor, &support.context, handle_num, &allocator));
 
     RCCHECK(rclc_executor_add_timer(&executor, &timer_publish));
@@ -487,6 +533,13 @@ void micro_ros_task(void *arg)
         &twist_Callback,
         ON_NEW_DATA));
 
+    // ROS 2参数服务（ros2 param list/get/set /car_node），修改保存在NVS
+    // ROS 2 parameter server (ros2 param list/get/set /car_node); changes persist in NVS
+    if (!Param_Server_Init(&node, &executor, params_from_nvs))
+    {
+        printf("Failed to start the parameter server. Continuing without it.\n");
+    }
+
     sync_time();
 
     // 循环执行microROS任务
@@ -494,6 +547,7 @@ void micro_ros_task(void *arg)
     while (1)
     {
         rclc_executor_spin_some(&executor, RCL_MS_TO_NS(PUBLISH_PERIOD_MS));
+        Param_Server_Spin();
         usleep(1000);
     }
 
@@ -503,6 +557,8 @@ void micro_ros_task(void *arg)
     RCCHECK(rcl_publisher_fini(&publisher_wheel_odom, &node));
     RCCHECK(rcl_publisher_fini(&publisher_ekf, &node));
     RCCHECK(rcl_publisher_fini(&publisher_battery, &node));
+    RCCHECK(rcl_publisher_fini(&publisher_motor, &node));
+    car_interfaces__msg__MotorState__fini(&msg_motor);
     sensor_msgs__msg__Imu__fini(&msg_imu);
     car_interfaces__msg__WheelOdom__fini(&msg_wheel_odom);
     car_interfaces__msg__EkfState__fini(&msg_ekf);
@@ -531,9 +587,15 @@ void app_main(void)
         esp32_serial_write,
         esp32_serial_read);
 #endif
+    // 先从NVS载入参数（标定值），电机与估计器启动时即使用
+    // Load the stored parameters (calibration) first; the motor and estimator use them at start
+    if (Params_Init(&params_from_nvs) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "NVS unavailable, using default parameters");
+    }
+    ESP_ERROR_CHECK(Battery_Init());
     Motor_Init();
     Servo_Init();
-    ESP_ERROR_CHECK(Battery_Init());
     // IMU故障不阻止底盘运行：估计器退化为纯轮速里程计，不发布imu_raw
     // An IMU fault does not stop the chassis: the estimator falls back to wheel odometry
     // and imu_raw is not published

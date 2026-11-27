@@ -14,6 +14,7 @@
 #include "heading_ctrl.h"
 #include "imu.h"
 #include "motor.h"
+#include "params.h"
 
 static const char *TAG = "ESTIMATOR";
 
@@ -63,6 +64,7 @@ static portMUX_TYPE cmd_lock = portMUX_INITIALIZER_UNLOCKED;
 static float cmd_vel[3];
 static bool cmd_received;
 static volatile bool heading_hold_enabled = true;
+static volatile bool cmd_is_zero = true;
 
 static bool imu_available;
 static float level_rot[3][3]; // IMU frame -> levelled body frame (mounting map included)
@@ -288,6 +290,50 @@ static void process_slam(const slam_meas_t *m)
     ESP_LOGI(TAG, "SLAM pose reset (d2 %.1f)", d2);
 }
 
+// 编码器机体速度 -> 真实机体速度（标定矩阵，见 params.h）
+// Encoder body velocity -> true body velocity (calibration matrix, see params.h)
+static void kin_enc_to_true(float vxe, float vye, float wze, float *vx, float *vy, float *wz)
+{
+    *vx = g_params.kin_scale_x * vxe + g_params.kin_x_per_y * vye;
+    *vy = g_params.kin_y_per_x * vxe + g_params.kin_scale_y * vye;
+    *wz = g_params.kin_scale_yaw * wze;
+}
+
+// 期望真实速度 -> 编码器速度指令（标定矩阵的逆）
+// Desired true velocity -> encoder velocity command (inverse of the calibration matrix)
+static void kin_true_to_enc(float vx, float vy, float wz, float *vxe, float *vye, float *wze)
+{
+    const float a = g_params.kin_scale_x, b = g_params.kin_x_per_y;
+    const float c = g_params.kin_y_per_x, d = g_params.kin_scale_y;
+    const float det = a * d - b * c; // >= 0.6*0.8 - 0.01 by the parameter ranges
+    *vxe = (d * vx - b * vy) / det;
+    *vye = (-c * vx + a * vy) / det;
+    *wze = wz / g_params.kin_scale_yaw;
+}
+
+// 线速度指令加速度限幅（按矢量限制，保持方向）
+// Acceleration limit on the linear command, applied to the vector so the direction is kept
+static void accel_limit(float *state, const float *cmd, float dt)
+{
+    const float a = g_params.motion_accel_limit;
+    if (a <= 0.0f) {
+        state[0] = cmd[0];
+        state[1] = cmd[1];
+        return;
+    }
+    const float dx = cmd[0] - state[0];
+    const float dy = cmd[1] - state[1];
+    const float dv = sqrtf(dx * dx + dy * dy);
+    const float max_dv = a * dt;
+    if (dv <= max_dv) {
+        state[0] = cmd[0];
+        state[1] = cmd[1];
+    } else {
+        state[0] += dx * max_dv / dv;
+        state[1] += dy * max_dv / dv;
+    }
+}
+
 static void push_sample(const estimator_sample_t *sample)
 {
     if (xQueueSend(sample_queue, sample, 0) != pdTRUE) {
@@ -301,13 +347,20 @@ static void Estimator_Task(void *arg)
 {
     float gyro_bias, gyro_bias_var;
     calibrate(&gyro_bias, &gyro_bias_var);
+    // 陀螺比例因子作用在原始 z 读数上，零偏同样换算
+    // The gyro scale applies to the raw z reading, so scale the bias as well
+    gyro_bias *= g_params.imu_gyro_scale;
 
     ekf_params_t ekf_params;
     ekf_default_params(&ekf_params);
     ekf_init(&ekf, &ekf_params, gyro_bias, gyro_bias_var);
     heading_ctrl_params_t ctrl_params;
     heading_ctrl_default_params(&ctrl_params);
+    ctrl_params.kp = g_params.heading_kp;
+    ctrl_params.ki = g_params.heading_ki;
     heading_ctrl_init(&heading_ctrl, &ctrl_params);
+    uint32_t params_version = Params_Version();
+    float cmd_ramped[2] = {0.0f, 0.0f};
 
     int last_count[MOTOR_MAX_NUM];
     for (int i = 0; i < MOTOR_MAX_NUM; i++) {
@@ -323,6 +376,12 @@ static void Estimator_Task(void *arg)
     TickType_t wake = xTaskGetTickCount();
     while (1) {
         vTaskDelayUntil(&wake, pdMS_TO_TICKS(ESTIMATOR_PERIOD_MS));
+
+        if (Params_Version() != params_version) {
+            params_version = Params_Version();
+            heading_ctrl.params.kp = g_params.heading_kp;
+            heading_ctrl.params.ki = g_params.heading_ki;
+        }
 
         imu_data_t imu = {0};
         const bool imu_ok = imu_available && Imu_Read(&imu) == ESP_OK;
@@ -346,9 +405,8 @@ static void Estimator_Task(void *arg)
         }
         car_motion_t body;
         Motion_Wheels_To_Body(d, &body);
-        const float wvx = body.Vx / dt;
-        const float wvy = body.Vy / dt;
-        const float wwz = body.Wz / dt;
+        float wvx, wvy, wwz;
+        kin_enc_to_true(body.Vx / dt, body.Vy / dt, body.Wz / dt, &wvx, &wvy, &wwz);
         const float yaw_mid = wheel[2] + 0.5f * wwz * dt;
         wheel[0] += (wvx * cosf(yaw_mid) - wvy * sinf(yaw_mid)) * dt;
         wheel[1] += (wvx * sinf(yaw_mid) + wvy * cosf(yaw_mid)) * dt;
@@ -365,6 +423,8 @@ static void Estimator_Task(void *arg)
         portEXIT_CRITICAL(&cmd_lock);
         const bool cmd_zero = fabsf(cmd[0]) < 1e-3f && fabsf(cmd[1]) < 1e-3f &&
                               fabsf(cmd[2]) < 1e-3f;
+        accel_limit(cmd_ramped, cmd, dt);
+        cmd_is_zero = cmd_zero && fabsf(cmd_ramped[0]) < 1e-3f && fabsf(cmd_ramped[1]) < 1e-3f;
 
         // 预测：陀螺 z 和杠杆臂补偿后的机体加速度。无 IMU 时以轮速角速度代替。
         // Predict with gyro z and lever-arm compensated body acceleration. Without an IMU the
@@ -373,7 +433,7 @@ static void Estimator_Task(void *arg)
         if (imu_ok) {
             float g[3], a[3];
             imu_to_body(&imu, g, a);
-            gz = g[2];
+            gz = g[2] * g_params.imu_gyro_scale;
             const float w = gz - ekf.x[EKF_BG];
             const float alpha_raw = (w - w_prev) / dt;
             alpha += dt / (ALPHA_FILTER_TAU + dt) * (alpha_raw - alpha);
@@ -388,7 +448,7 @@ static void Estimator_Task(void *arg)
         ekf_update_wheel_velocity(&ekf, wvx, wvy, WHEEL_VAR_VX, WHEEL_VAR_VY);
 
         still_cycles = wheels_still ? still_cycles + 1 : 0;
-        const bool stationary = imu_ok && still_cycles >= STILL_CYCLES && cmd_zero &&
+        const bool stationary = imu_ok && still_cycles >= STILL_CYCLES && cmd_is_zero &&
                                 fabsf(gz - ekf.x[EKF_BG]) < STILL_MAX_RATE;
         if (stationary) {
             ekf_update_zero_rate(&ekf, gz, ZERO_RATE_VAR);
@@ -401,9 +461,12 @@ static void Estimator_Task(void *arg)
         history_push(now_us, ekf.x);
 
         const float wz_out = heading_ctrl_update(&heading_ctrl, heading_hold_enabled && imu_ok,
-                                                 cmd[0], cmd[1], cmd[2], ekf.x[EKF_YAW], dt);
+                                                 cmd_ramped[0], cmd_ramped[1], cmd[2],
+                                                 ekf.x[EKF_YAW], dt);
         if (have_cmd) {
-            Motion_Ctrl(cmd[0], cmd[1], wz_out);
+            float vxe, vye, wze;
+            kin_true_to_enc(cmd_ramped[0], cmd_ramped[1], wz_out, &vxe, &vye, &wze);
+            Motion_Ctrl(vxe, vye, wze);
         }
 
         sample.t_us = now_us;
@@ -454,6 +517,11 @@ void Estimator_Set_Cmd(float vx, float vy, float wz)
     cmd_vel[2] = wz;
     cmd_received = true;
     portEXIT_CRITICAL(&cmd_lock);
+}
+
+bool Estimator_Is_Stopped(void)
+{
+    return cmd_is_zero;
 }
 
 void Estimator_Set_Heading_Hold(bool enable)

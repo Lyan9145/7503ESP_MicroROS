@@ -61,7 +61,9 @@ docker run --rm -it --net=host --device=/dev/ttyUSB0 -e ROS_DOMAIN_ID=20 \
 | 发布 | `imu_raw` | `sensor_msgs/msg/Imu`，100 Hz；传感器坐标系 `imu_frame` 下的 `linear_acceleration`（m/s²）、`angular_velocity`（rad/s），不估计姿态（`orientation_covariance[0] = -1`） |
 | 发布 | `wheel_odom` | `car_interfaces/msg/WheelOdom`，100 Hz；纯编码器航迹推算的位姿 x/y/yaw 与机体速度 vx/vy/wz |
 | 发布 | `ekf_state` | `car_interfaces/msg/EkfState`，100 Hz；EKF 位姿、速度、陀螺/加速度计零偏、协方差对角线、静止标志、航向保持参考与修正量、SLAM 计数 |
-| 发布 | `battery_state` | `sensor_msgs/msg/BatteryState`，1 Hz；`voltage` 为电池端电压（V） |
+| 发布 | `battery_state` | `sensor_msgs/msg/BatteryState`，1 Hz；`voltage` 为电池端电压（V，低通滤波） |
+| 发布 | `motor_state` | `car_interfaces/msg/MotorState`，调试用，`debug.motor_hz` 非零时发布；每轮目标/实测速度、PWM 输出与前馈、电池电压、统一缩放比例 |
+| 参数 | `/car_node` | ROS 2 参数服务（`ros2 param list/get/set/dump/load`），修改即时生效并在静止时写入 NVS flash，开机自动载入；见 [标定与参数](docs/calibration.md) |
 
 所有发布者使用 best effort QoS（串口上不等待确认）；`ros2 topic echo/hz` 会自动匹配。时间戳取 IMU 采样时刻，启动时与 Agent 对时，之后每 10 s 只以最多 5 ms 的步长缓慢修正，保证时间戳单调（WSL2 主机墙钟有约 1 % 的抖动）。
 
@@ -80,6 +82,10 @@ rm -rf libmicroros.a include micro_ros_src/build micro_ros_src/install micro_ros
 cp -rfL ../../extra_ros_packages micro_ros_src/src/extra_packages/
 cd ../.. && ./scripts/build_esp32s3.sh
 ```
+
+### 标定与运行时参数
+
+轮速前馈（每个电机）、电池电压补偿、麦轮运动学标定矩阵（前进/横移比例与交叉漂移）、加速度限幅、航向 PI 增益和陀螺比例因子都是 `/car_node` 的 ROS 2 参数，保存在 NVS（`params` 组件），开机在电机启动前载入。任一轮超过可达速度时四轮按同一比例缩小，保持运动方向。标定流程与脚本（`scripts/calib_wheels.py` 架空测电机、`scripts/calib_imu.py` 静止测 IMU、`scripts/calib_drive.py` 地面 2 m 实测求标定矩阵）见 [标定与参数](docs/calibration.md)。
 
 ### 估计器与航向保持
 

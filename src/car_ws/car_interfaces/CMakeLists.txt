@@ -8,6 +8,7 @@ find_package(std_msgs REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/WheelOdom.msg"
   "msg/EkfState.msg"
+  "msg/MotorState.msg"
   DEPENDENCIES std_msgs
 )
 

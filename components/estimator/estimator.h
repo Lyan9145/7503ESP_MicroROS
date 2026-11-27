@@ -60,6 +60,11 @@ void Estimator_Set_Cmd(float vx, float vy, float wz);
 
 void Estimator_Set_Heading_Hold(bool enable);
 
+// 当前（含加速度限幅后的）运动指令是否为零，用于在静止时才写 flash。
+// True while the (acceleration limited) motion command is zero; used to write flash only
+// when the robot is not being driven.
+bool Estimator_Is_Stopped(void);
+
 // SLAM 位姿量测；t_us 为对应的 esp_timer 时间，用于延迟补偿。
 // SLAM pose measurement; t_us is the matching esp_timer time used for delay compensation.
 void Estimator_Slam_Pose(int64_t t_us, float x, float y, float yaw,
