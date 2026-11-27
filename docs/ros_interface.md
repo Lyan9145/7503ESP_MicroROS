@@ -28,6 +28,8 @@ IMU tilt during that time.
 
 - ROS 2 distro: Jazzy
 - Domain ID: `20`
+- Parameters: `/car_node` runs a ROS 2 parameter server (`ros2 param list /car_node`) for the
+  chassis calibration; values persist in flash. See [`calibration.md`](calibration.md).
 - Node: `/car_node`, no namespace (set `CONFIG_MICRO_ROS_NAMESPACE` in menuconfig to add one;
   frame ids are then prefixed with it too)
 
@@ -39,6 +41,7 @@ IMU tilt during that time.
 | out | `/wheel_odom` | `car_interfaces/msg/WheelOdom` | 100 Hz | best effort | `odom_frame` |
 | out | `/ekf_state` | `car_interfaces/msg/EkfState` | 100 Hz | best effort | `odom_frame` (see SLAM) |
 | out | `/battery_state` | `sensor_msgs/msg/BatteryState` | 1 Hz | best effort | – |
+| out | `/motor_state` | `car_interfaces/msg/MotorState` | `debug.motor_hz` (default off) | best effort | `base_footprint` |
 | in | `/cmd_vel` | `geometry_msgs/msg/Twist` | any | reliable | `base_footprint` |
 | in | `/slam_pose` | `geometry_msgs/msg/PoseWithCovarianceStamped` | any (≤ 20 Hz suggested) | reliable | SLAM map frame |
 | in | `/heading_hold` | `std_msgs/msg/Bool` | on change | reliable | – |
@@ -113,8 +116,8 @@ means the firmware currently considers the robot at rest.
 
 ### `/wheel_odom` — encoder-only dead reckoning
 
-Independent integration of the four wheel encoders through the mecanum kinematics. Never corrected
-by the IMU or SLAM, so it is continuous and smooth but drifts in heading (≈4–5° per metre of
+Independent integration of the four wheel encoders through the mecanum kinematics, with the
+kinematics calibration (`kin.*` parameters) applied. Never corrected by the IMU or SLAM, so it is continuous and smooth but drifts in heading (≈4–5° per metre of
 straight driving on our floor, much more when wheels slip). Use it as the odometry input to a SLAM
 package that does its own scan matching, or for comparison.
 
@@ -127,7 +130,7 @@ failed to initialise.
 
 ### `/battery_state` — 1 Hz
 
-Only `voltage` (V, battery terminals) is valid; other numeric fields are NaN. The test pack read
+Only `voltage` (V, battery terminals, low-pass filtered with a 0.5 s time constant) is valid; other numeric fields are NaN. The test pack read
 about 8.0 V.
 
 ### Timestamps
@@ -142,7 +145,11 @@ sync so stamps are always monotonic (the WSL2 host clock jitters by ~1 %). Expec
 ### `/cmd_vel`
 
 `linear.x` (m/s forward), `linear.y` (m/s left, mecanum strafe), `angular.z` (rad/s CCW). Other
-fields are ignored. Each wheel is limited to 1.0 m/s.
+fields are ignored. Wheel speeds are limited to `motor.max_speed` (default 1.0 m/s) and to what
+the motors can reach at the present battery voltage; when a wheel would exceed the limit, all
+four are scaled down together so the direction of motion is kept. The command passes through
+the kinematics calibration (`kin.*`), so after calibration a pure `linear.x` drives straight
+instead of drifting sideways. `motion.accel_limit` (default off) ramps the linear command.
 
 **There is no command timeout**: the robot keeps executing the last command until it receives a
 new one. Your controller must send an explicit zero Twist to stop, and should do so on shutdown.
@@ -264,6 +271,7 @@ If you add topics to the firmware, keep the serial link below ~80 % of 92 KB/s. 
 | `ekf_state` | 140 | 100 Hz | 14 |
 | `wheel_odom` | 80 | 100 Hz | 8 |
 | `battery_state` | 130 | 1 Hz | 0.1 |
+| `motor_state` (debug only) | 120 | `debug.motor_hz`, ≤ 100 Hz | ≤ 12 |
 
 Incoming topics (`cmd_vel`, `slam_pose`) use the other direction of the full-duplex link.
 

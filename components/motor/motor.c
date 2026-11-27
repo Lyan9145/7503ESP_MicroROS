@@ -1,140 +1,237 @@
 #include "motor.h"
 
-#include "stdio.h"
+#include <math.h>
+#include <string.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "freertos/queue.h"
 
-#include "driver/pulse_cnt.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
-
-#include "pwm_motor.h"
+#include "battery.h"
 #include "encoder.h"
+#include "params.h"
 #include "pid_ctrl.h"
-
+#include "pwm_motor.h"
 
 
 static const char *TAG = "MOTOR";
 
+// 每个计数对应的速度（m/s per count per period）
+// Speed of one encoder count per PID period (m/s)
+#define MPS_PER_COUNT (MOTOR_WHEEL_CIRCLE / MOTOR_ENCODER_CIRCLE / MOTOR_PID_PERIOD)
+// 电池电压采样周期（PID周期数）与滤波时间常数
+// Battery sampling interval (PID periods) and low-pass time constant
+#define BATTERY_EVERY 10
+#define BATTERY_TAU_S 0.5f
+// 前馈补偿系数限幅，避免电压读数异常时输出过大
+// Limit of the battery compensation factor, against bogus voltage readings
+#define BATTERY_COMP_MIN 0.7f
+#define BATTERY_COMP_MAX 1.5f
+// 估算可达速度时保留的PWM余量
+// PWM headroom kept when estimating the reachable speed
+#define PWM_HEADROOM 0.9f
 
-// 10毫秒目标脉冲数
-// 10 ms target pulse number
-static float speed_count[MOTOR_MAX_NUM] = {0};
+// PID电机控制器 PID motor controllers
+static pid_ctrl_block_handle_t pid_motor[MOTOR_MAX_NUM];
 
-// 通过编码器计算得到电机速度，单位:m/s
-// The motor speed is calculated by the encoder, unit :m/s
-static float read_speed[MOTOR_MAX_NUM] = {0};
+static portMUX_TYPE motor_lock = portMUX_INITIALIZER_UNLOCKED;
+// 目标速度（m/s，限速后）Target wheel speeds (m/s, after the speed limit)
+static float target_mps[MOTOR_MAX_NUM];
+static volatile bool pid_enable;
+static motor_state_t state;
 
-// PID参数结构体
-// PID parameter structure
-pid_ctrl_parameter_t pid_runtime_param = {0};
-
-// PID电机控制器
-// PID motor controller
-pid_ctrl_block_handle_t pid_motor[MOTOR_MAX_NUM];
-
-
-// PID计算后输出的速度值
-// PID Output speed value after calculation
-static float new_pid_output[MOTOR_MAX_NUM] = {0};
-static float pid_target[MOTOR_MAX_NUM] = {0};
-static float pid_enable = 0;
-
-static float Motor_Limit_Speed(float speed)
+static void apply_pid_params(void)
 {
-    if (speed > MOTOR_MAX_SPEED) return MOTOR_MAX_SPEED;
-    if (speed < -MOTOR_MAX_SPEED) return -MOTOR_MAX_SPEED;
-    return speed;
+    pid_ctrl_parameter_t p = {
+        .kp = g_params.motor_kp,
+        .ki = g_params.motor_ki,
+        .kd = g_params.motor_kd,
+        .cal_type = PID_CAL_TYPE_INCREMENTAL,
+        .max_output = PWM_MOTOR_MAX_VALUE,
+        .min_output = -PWM_MOTOR_MAX_VALUE,
+        .max_integral = 1000,
+        .min_integral = -1000,
+    };
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
+        pid_update_parameters(pid_motor[i], &p);
+    }
 }
 
-// PID算法控制电机速度
-// PID algorithm controls motor speed
-static void Motor_PID_Ctrl(void)
+static float battery_comp(float v_batt)
 {
-    static int last_count[MOTOR_MAX_NUM] = {0};
-    static int cur_count[MOTOR_MAX_NUM] = {0};
-    static float real_pulse[MOTOR_MAX_NUM] = {0};
-    static float new_speed[MOTOR_MAX_NUM] = {0};
+    const float v_nom = g_params.battery_v_nominal;
+    if (v_nom <= 0.0f || !isfinite(v_batt) || v_batt < 1.0f) {
+        return 1.0f;
+    }
+    return fminf(fmaxf(v_nom / v_batt, BATTERY_COMP_MIN), BATTERY_COMP_MAX);
+}
 
-    for (int i = 0; i < MOTOR_MAX_NUM; i++)
-    {
-        cur_count[i] = Encoder_Get_Count(ENCODER_ID_M1 + i);
-        real_pulse[i] = cur_count[i] - last_count[i];
-        last_count[i] = cur_count[i];
-        read_speed[i] = real_pulse[i] * (MOTOR_WHEEL_CIRCLE/MOTOR_ENCODER_CIRCLE/MOTOR_PID_PERIOD);
-        if (pid_enable)
-        {
-            pid_compute(pid_motor[i], pid_target[i] - real_pulse[i], &new_speed[i]);
-            PwmMotor_Set_Speed(MOTOR_ID_M1 + i, (int)new_speed[i]);
-            new_pid_output[i] = new_speed[i];
+// 前馈：pwm = sign(v)*offset + gain*v，再乘电池补偿
+// Feedforward: pwm = sign(v) * offset + gain * v, times the battery compensation
+static float feedforward(int i, float v, float comp)
+{
+    const float gain = g_params.motor_ff_gain[i];
+    if (gain <= 0.0f || v == 0.0f) {
+        return 0.0f;
+    }
+    const float off = g_params.motor_ff_offset[i];
+    return comp * (copysignf(off, v) + gain * v);
+}
+
+// 按前馈模型求当前电压下所有轮子都能达到的统一缩放比例（<=1）。
+// 单个轮子饱和会让其余轮子照常转动，使小车偏离方向；统一缩放保持运动方向不变。
+// Common scale (<= 1) so that every wheel stays within reach at the present voltage. A
+// single saturated wheel would make the robot veer; scaling all wheels keeps the direction.
+static float reach_scale(const float target[MOTOR_MAX_NUM], float comp)
+{
+    float scale = 1.0f;
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
+        const float gain = g_params.motor_ff_gain[i];
+        const float v = fabsf(target[i]);
+        if (gain <= 0.0f || v < 1e-4f) {
+            continue;
+        }
+        const float pwm_avail = PWM_HEADROOM * PWM_MOTOR_MAX_VALUE / comp -
+                                g_params.motor_ff_offset[i];
+        const float v_reach = pwm_avail / gain;
+        if (v_reach > 0.0f && v > v_reach) {
+            scale = fminf(scale, v_reach / v);
         }
     }
+    return scale;
+}
+
+static void Motor_PID_Ctrl(float v_batt)
+{
+    static int last_count[MOTOR_MAX_NUM];
+    static bool first = true;
+    float target[MOTOR_MAX_NUM];
+    portENTER_CRITICAL(&motor_lock);
+    memcpy(target, target_mps, sizeof(target));
+    portEXIT_CRITICAL(&motor_lock);
+
+    const float comp = battery_comp(v_batt);
+    const float scale = reach_scale(target, comp);
+    motor_state_t s;
+    s.battery_voltage = v_batt;
+    s.speed_scale = scale;
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
+        const int count = Encoder_Get_Count(ENCODER_ID_M1 + i);
+        const int pulses = first ? 0 : count - last_count[i];
+        last_count[i] = count;
+        s.speed[i] = pulses * MPS_PER_COUNT;
+        s.target[i] = target[i] * scale;
+        s.feedforward[i] = 0.0f;
+        s.output[i] = 0.0f;
+        if (pid_enable) {
+            float pid_out = 0.0f;
+            pid_compute(pid_motor[i], s.target[i] / MPS_PER_COUNT - pulses, &pid_out);
+            const float ff = feedforward(i, s.target[i], comp);
+            float out = ff + pid_out;
+            if (out > PWM_MOTOR_MAX_VALUE) out = PWM_MOTOR_MAX_VALUE;
+            if (out < -PWM_MOTOR_MAX_VALUE) out = -PWM_MOTOR_MAX_VALUE;
+            PwmMotor_Set_Speed(MOTOR_ID_M1 + i, (int)out);
+            s.feedforward[i] = ff;
+            s.output[i] = out;
+        }
+    }
+    first = false;
+    portENTER_CRITICAL(&motor_lock);
+    state = s;
+    portEXIT_CRITICAL(&motor_lock);
 }
 
 
 static void Motor_Task(void *arg)
 {
     ESP_LOGI(TAG, "Start Motor_Task with core:%d", xPortGetCoreID());
-    pid_runtime_param.kp = 1.0;
-    pid_runtime_param.ki = 0.2;
-    pid_runtime_param.kd = 0.2;
-    pid_runtime_param.cal_type = PID_CAL_TYPE_INCREMENTAL;
-    pid_runtime_param.max_output   = PWM_MOTOR_MAX_VALUE;
-    pid_runtime_param.min_output   = -PWM_MOTOR_MAX_VALUE;
-    pid_runtime_param.max_integral = 1000;
-    pid_runtime_param.min_integral = -1000;
-    
     pid_ctrl_config_t pid_config = {
-        .init_param = pid_runtime_param,
+        .init_param = {
+            .kp = g_params.motor_kp,
+            .ki = g_params.motor_ki,
+            .kd = g_params.motor_kd,
+            .cal_type = PID_CAL_TYPE_INCREMENTAL,
+            .max_output = PWM_MOTOR_MAX_VALUE,
+            .min_output = -PWM_MOTOR_MAX_VALUE,
+            .max_integral = 1000,
+            .min_integral = -1000,
+        },
     };
-    for (int i = 0; i < MOTOR_MAX_NUM; i++)
-    {
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
         ESP_ERROR_CHECK(pid_new_control_block(&pid_config, &pid_motor[i]));
     }
-    
+    uint32_t params_version = Params_Version();
+
+    float v_batt = Battery_Get_Voltage();
+    int battery_tick = 0;
+    const float battery_alpha = (BATTERY_EVERY * MOTOR_PID_PERIOD * 1e-3f) /
+                                (BATTERY_TAU_S + BATTERY_EVERY * MOTOR_PID_PERIOD * 1e-3f);
+
     vTaskDelay(pdMS_TO_TICKS(100));
     TickType_t lastWakeTime = xTaskGetTickCount();
     while (1)
     {
-        Motor_PID_Ctrl();
+        if (Params_Version() != params_version) {
+            params_version = Params_Version();
+            apply_pid_params();
+        }
+        // 只有本任务读取ADC，其它模块读取滤波后的缓存值
+        // Only this task reads the ADC; others use the filtered cached value
+        if (++battery_tick >= BATTERY_EVERY) {
+            battery_tick = 0;
+            const float v = Battery_Get_Voltage();
+            if (isfinite(v)) {
+                v_batt = isfinite(v_batt) ? v_batt + battery_alpha * (v - v_batt) : v;
+                Battery_Set_Filtered_Voltage(v_batt);
+            }
+        }
+        Motor_PID_Ctrl(v_batt);
         vTaskDelayUntil(&lastWakeTime, MOTOR_PID_PERIOD);
     }
-
-    Motor_Stop(STOP_BRAKE);
-    vTaskDelete(NULL);
 }
 
-// 设置电机速度，单位：m/s
-// Set motor speed, unit: m/s
+// 设置电机速度，单位：m/s。任一轮超过 motor.max_speed 时四轮按同一比例缩小。
+// Set the wheel speeds in m/s. If any wheel exceeds motor.max_speed, all four are scaled
+// by the same factor so the direction of motion is kept.
 void Motor_Set_Speed(float speed_m1, float speed_m2, float speed_m3, float speed_m4)
 {
-    static float speed_m[MOTOR_MAX_NUM] = {0};
-    speed_m[0] = Motor_Limit_Speed(speed_m1);
-    speed_m[1] = Motor_Limit_Speed(speed_m2);
-    speed_m[2] = Motor_Limit_Speed(speed_m3);
-    speed_m[3] = Motor_Limit_Speed(speed_m4);
-
-    for (int i = 0; i < MOTOR_MAX_NUM; i++)
-    {
-        // 速度转化成10毫秒编码器目标数量
-        // The speed is converted to the number of encoder targets in 10 milliseconds
-        speed_count[i] = speed_m[i] / (MOTOR_WHEEL_CIRCLE/MOTOR_ENCODER_CIRCLE/MOTOR_PID_PERIOD);
-        pid_target[i] = (float)speed_count[i];
+    float v[MOTOR_MAX_NUM] = {speed_m1, speed_m2, speed_m3, speed_m4};
+    float vmax = 0.0f;
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
+        if (!isfinite(v[i])) {
+            v[i] = 0.0f;
+        }
+        vmax = fmaxf(vmax, fabsf(v[i]));
     }
-    pid_enable = 1;
+    const float limit = g_params.motor_max_speed;
+    const float scale = vmax > limit ? limit / vmax : 1.0f;
+    portENTER_CRITICAL(&motor_lock);
+    for (int i = 0; i < MOTOR_MAX_NUM; i++) {
+        target_mps[i] = v[i] * scale;
+    }
+    portEXIT_CRITICAL(&motor_lock);
+    pid_enable = true;
 }
 
 // 读取当前电机速度值
 // Read the current motor speed value
 void Motor_Get_Speed(float* speed_m1, float* speed_m2, float* speed_m3, float* speed_m4)
 {
-    *speed_m1 = read_speed[0];
-    *speed_m2 = read_speed[1];
-    *speed_m3 = read_speed[2];
-    *speed_m4 = read_speed[3];
+    portENTER_CRITICAL(&motor_lock);
+    *speed_m1 = state.speed[0];
+    *speed_m2 = state.speed[1];
+    *speed_m3 = state.speed[2];
+    *speed_m4 = state.speed[3];
+    portEXIT_CRITICAL(&motor_lock);
+}
+
+void Motor_Get_State(motor_state_t *out)
+{
+    portENTER_CRITICAL(&motor_lock);
+    *out = state;
+    portEXIT_CRITICAL(&motor_lock);
 }
 
 
@@ -143,34 +240,12 @@ void Motor_Get_Speed(float* speed_m1, float* speed_m2, float* speed_m3, float* s
 void Motor_Stop(bool brake)
 {
     Motor_Set_Speed(0, 0, 0, 0);
-    pid_enable = 0;
+    pid_enable = false;
     PwmMotor_Stop(MOTOR_ID_ALL, brake);
 }
 
-// 更新电机PID参数
-// Update motor PID parameters
-void Motor_Update_PID_Parm(float pid_p, float pid_i, float pid_d)
-{
-    pid_runtime_param.kp = pid_p;
-    pid_runtime_param.ki = pid_i;
-    pid_runtime_param.kd = pid_d;
-    for (int i = 0; i < MOTOR_MAX_NUM; i++)
-    {
-        pid_update_parameters(pid_motor[i], &pid_runtime_param);
-    }
-}
-
-// 读取电机PID参数
-// Read motor PID parameters
-void Motor_Read_PID_Parm(float* out_p, float* out_i, float* out_d)
-{
-    *out_p = pid_runtime_param.kp;
-    *out_i = pid_runtime_param.ki;
-    *out_d = pid_runtime_param.kd;
-}
-
-// 初始化编码器电机
-// Initialize the encoder motor
+// 初始化编码器电机。需先调用 Params_Init()。
+// Initialize the encoder motors. Params_Init() must have run.
 void Motor_Init(void)
 {
     Encoder_Init();
@@ -178,4 +253,3 @@ void Motor_Init(void)
 
     xTaskCreatePinnedToCore(Motor_Task, "Motor_Task", 10*1024, NULL, 10, NULL, 1);
 }
-

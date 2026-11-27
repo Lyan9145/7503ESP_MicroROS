@@ -14,6 +14,7 @@ static const char *TAG = "Battery";
 static adc_oneshot_unit_handle_t battery_adc_handle;
 static adc_cali_handle_t battery_cali_handle;
 static bool battery_calibrated;
+static volatile float battery_filtered = NAN;
 
 static bool battery_calibration_init(void)
 {
@@ -106,4 +107,14 @@ float Battery_Get_Voltage(void)
     }
 
     return (gpio_voltage_mv / 1000.0f) * BATTERY_VOLTAGE_SCALE;
+}
+
+float Battery_Get_Filtered_Voltage(void)
+{
+    return battery_filtered;
+}
+
+void Battery_Set_Filtered_Voltage(float volts)
+{
+    battery_filtered = volts;
 }

@@ -21,6 +21,15 @@ esp_err_t Battery_Init(void);
  */
 float Battery_Get_Voltage(void);
 
+/**
+ * Low-pass filtered battery voltage in volts, NAN before the first sample.
+ *
+ * The ADC is read only by the motor task (it also uses the value for the feedforward
+ * battery compensation), which stores the filtered value with Battery_Set_Filtered_Voltage().
+ */
+float Battery_Get_Filtered_Voltage(void);
+void Battery_Set_Filtered_Voltage(float volts);
+
 #ifdef __cplusplus
 }
 #endif

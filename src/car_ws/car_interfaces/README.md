@@ -69,3 +69,17 @@ from rclpy.qos import qos_profile_sensor_data   # publishers are best effort
 from car_interfaces.msg import EkfState
 node.create_subscription(EkfState, 'ekf_state', lambda m: print(m.x, m.y, m.yaw), qos_profile_sensor_data)
 ```
+
+## `MotorState` (topic `/motor_state`, debug)
+
+Wheel speed loop snapshot, published only while the `debug.motor_hz` parameter is non-zero.
+Arrays are in motor order M1 front-left, M2 rear-left, M3 front-right, M4 rear-right.
+
+| Field | Type | Unit | Meaning |
+| --- | --- | --- | --- |
+| `target` | float32[4] | m/s | Wheel target after the speed limit and reach scaling |
+| `speed` | float32[4] | m/s | Measured over the last 10 ms PID period |
+| `output` | float32[4] | PWM ticks | Feedforward + PID, ±200, before the driver's 200-tick dead zone |
+| `feedforward` | float32[4] | PWM ticks | Feedforward part of `output` |
+| `battery_voltage` | float32 | V | Low-pass filtered battery voltage |
+| `speed_scale` | float32 | – | Common scale applied so every wheel stays within reach (1 = none) |
